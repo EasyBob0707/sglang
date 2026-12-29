@@ -405,3 +405,85 @@ docker run -itd --shm-size=16g --name "$NAME" \
 `-e ASCEND_USE_FIA=1` in the 950PR/DT Series command above is required (see the examples in the
 [installation guide](/docs/hardware-platforms/ascend-npus/getting-started/installation#create-docker-container)).
 </Note>
+
+## 10. sgl-kernel-npu build fails with `Permission denied` on hardcoded driver header path
+
+### Error message
+
+```text highlight=2
+cciplus: error: /usr/local/Ascend/driver/kernel/inc: Permission denied
+make[2]: [src/CMakeFiles/sgl_kernel_npu.dir/build.make:93: …] Error 1
+make[1]: [CMakeFiles/Makefile2:2042: src/CMakeFiles/sgl_kernel_npu.dir/all] Error 2
+```
+
+### Cause
+
+The build scripts (`build.sh` / `cmake/config_ascend.cmake`) hardcode the driver-side header path `/usr/local/Ascend/driver/kernel/inc`. Newer CANN versions moved the driver headers to `pkg_inc/driver` (or `$ASCEND_HOME_PATH/aarch64-linux/include`), and in a non-root container `/usr/local/Ascend` is root-owned and unreadable — the compiler aborts with a permission error before any real compilation starts.
+
+### Solution
+
+1. Make the build scripts resolve the CANN root from environment variables (`$ASCEND_HOME_PATH` / `$ASCEND_INCLUDE_DIR`) and support the new layout, falling back to `$ASCEND_HOME_PATH/pkg_inc/driver` when the legacy path is absent.
+2. Inside the container, run `source ~/Ascend/cann-9.0.0/set_env.sh` before `bash build.sh`; if CANN is installed under a user directory (`/home/developer/Ascend`), make sure `ASCEND_HOME_PATH` is exported.
+3. If none of the candidate paths resolve, the script should fail early with a clear message telling the user which variable to export, instead of surfacing an opaque `Permission denied` from the compiler.
+4. Verify with `pip install output/sgl_kernel_npu*.whl --force-reinstall` followed by `python -c "import sgl_kernel_npu"` — a successful import means the build passed.
+
+## 11. triton-ascend compile aborts (SIGABRT) when `tl.dot` and `tl.atomic_add` share one kernel
+
+### Error message
+
+```text highlight=2
+bishengir-compile: terminate called after throwing an instance of 'std::logic_error'
+  what():  consolidateToTail produced invalid IR
+SIGABRT
+```
+
+### Cause
+
+The bisheng backend pass `consolidateToTail` cannot handle a program that contains both `tl.dot` and `tl.atomic_add`; it emits invalid IR and aborts. Tuning num_warps/num_stages or restructuring loops does not help — the abort reproduces as long as the atomic stays in the same kernel.
+
+### Solution
+
+1. Split into two kernels: the `tl.dot` kernel writes the packed result to a scratch buffer, and a second kernel without `tl.dot` performs the `tl.atomic_add` cursor append. This costs one extra launch and a scratch round-trip, but compiles and produces correct results.
+2. Until the upstream fix lands, rewrite selection-style kernels (dot scoring + atomic cursor append is the typical trigger) in this split form.
+3. Verify: `bishengir-compile` exits normally without SIGABRT, and the numerical check (e.g. `max |out - ref| < 1e-5`) passes.
+
+## 10. sgl-kernel-npu build fails with `Permission denied` on hardcoded driver header path
+
+### Error message
+
+```text highlight=2
+cciplus: error: /usr/local/Ascend/driver/kernel/inc: Permission denied
+make[2]: [src/CMakeFiles/sgl_kernel_npu.dir/build.make:93: …] Error 1
+make[1]: [CMakeFiles/Makefile2:2042: src/CMakeFiles/sgl_kernel_npu.dir/all] Error 2
+```
+
+### Cause
+
+The build scripts (`build.sh` / `cmake/config_ascend.cmake`) hardcode the driver-side header path `/usr/local/Ascend/driver/kernel/inc`. Newer CANN versions moved the driver headers to `pkg_inc/driver` (or `$ASCEND_HOME_PATH/aarch64-linux/include`), and in a non-root container `/usr/local/Ascend` is root-owned and unreadable — the compiler aborts with a permission error before any real compilation starts.
+
+### Solution
+
+1. Make the build scripts resolve the CANN root from environment variables (`$ASCEND_HOME_PATH` / `$ASCEND_INCLUDE_DIR`) and support the new layout, falling back to `$ASCEND_HOME_PATH/pkg_inc/driver` when the legacy path is absent.
+2. Inside the container, run `source ~/Ascend/cann-9.0.0/set_env.sh` before `bash build.sh`; if CANN is installed under a user directory (`/home/developer/Ascend`), make sure `ASCEND_HOME_PATH` is exported.
+3. If none of the candidate paths resolve, the script should fail early with a clear message telling the user which variable to export, instead of surfacing an opaque `Permission denied` from the compiler.
+4. Verify with `pip install output/sgl_kernel_npu*.whl --force-reinstall` followed by `python -c "import sgl_kernel_npu"` — a successful import means the build passed.
+
+## 11. triton-ascend compile aborts (SIGABRT) when `tl.dot` and `tl.atomic_add` share one kernel
+
+### Error message
+
+```text highlight=2
+bishengir-compile: terminate called after throwing an instance of 'std::logic_error'
+  what():  consolidateToTail produced invalid IR
+SIGABRT
+```
+
+### Cause
+
+The bisheng backend pass `consolidateToTail` cannot handle a program that contains both `tl.dot` and `tl.atomic_add`; it emits invalid IR and aborts. Tuning num_warps/num_stages or restructuring loops does not help — the abort reproduces as long as the atomic stays in the same kernel.
+
+### Solution
+
+1. Split into two kernels: the `tl.dot` kernel writes the packed result to a scratch buffer, and a second kernel without `tl.dot` performs the `tl.atomic_add` cursor append. This costs one extra launch and a scratch round-trip, but compiles and produces correct results.
+2. Until the upstream fix lands, rewrite selection-style kernels (dot scoring + atomic cursor append is the typical trigger) in this split form.
+3. Verify: `bishengir-compile` exits normally without SIGABRT, and the numerical check (e.g. `max |out - ref| < 1e-5`) passes.
